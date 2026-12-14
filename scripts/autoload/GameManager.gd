@@ -56,6 +56,7 @@ var theme_presets: Dictionary = {}           ## Archetype -> ThemeProfile
 var map_data: Dictionary = {}
 var _territory_revision: int = 1             ## 영토 셀이 실제로 변경될 때만 증가
 var _last_broadcast_terr_rev: int = -1       ## 호스트가 마지막으로 RLE 송신한 영토 리비전
+var _last_sent_nation_states: Dictionary = {} ## Delta 스냅샷용 직전 브로드캐스트 국가 상태 캐시
 var _client_terr_rev: int = -1               ## 클라이언트가 마지막으로 반영한 영토 리비전
 
 ## 전 대륙 글로벌 역설/평화 지표
@@ -88,6 +89,7 @@ func start_new_simulation(p_nation_count: int = 12, p_seed: int = 20261124, p_ai
 	total_ticks_elapsed = 0
 	_territory_revision += 1
 	_last_broadcast_terr_rev = -1
+	_last_sent_nation_states.clear()
 	_client_terr_rev = _territory_revision
 
 	total_battles_count = 0
@@ -127,6 +129,8 @@ func _process(delta: float) -> void:
 	for nid: int in nations.keys():
 		var n: NationData = nations[nid]
 		if n.is_collapsed:
+			if n.resistance_cooldown_timer > 0.0:
+				n.resistance_cooldown_timer = maxf(0.0, n.resistance_cooldown_timer - scaled_delta)
 			continue
 		if n.forced_truce_timer > 0.0:
 			n.forced_truce_timer = maxf(0.0, n.forced_truce_timer - scaled_delta)
@@ -1247,6 +1251,8 @@ func action_occupation_policy(actor_id: int, target_id: int, policy_type: String
 					target.occupied_by_nation_id = -1
 					target.is_collapsed = false
 					target.collapse_reason = ""
+					target.independence_progress = 0
+					target.resistance_cooldown_timer = 0.0
 					target.population = maxi(target.population, 320)
 					_restore_liberated_cells(actor_id, target_id, 10)
 					actor.occupied_cells_count = maxi(0, actor.occupied_cells_count - 10)
@@ -1285,6 +1291,8 @@ func action_occupation_policy(actor_id: int, target_id: int, policy_type: String
 				target.occupied_by_nation_id = -1
 				target.is_collapsed = false
 				target.collapse_reason = ""
+				target.independence_progress = 0
+				target.resistance_cooldown_timer = 0.0
 				target.population = maxi(target.population, 450)
 				target.gold = maxi(target.gold, 120)
 				restored_cells = _restore_liberated_cells(actor_id, target_id, 35)
@@ -1314,6 +1322,72 @@ func action_occupation_policy(actor_id: int, target_id: int, policy_type: String
 			return {"ok": true, "reason": msg_l}
 
 	return {"ok": false, "reason": "알 수 없는 점령 정책입니다."}
+
+
+## 멸망·피점령 국가 전용: 지하 저항군 결집 (3회 결집 시 독립 봉기로 국가 재건!)
+func action_underground_resistance(actor_id: int) -> Dictionary:
+	if not nations.has(actor_id):
+		return {"ok": false, "reason": "국가 정보를 찾을 수 없습니다."}
+	var actor: NationData = nations[actor_id]
+	if not actor.is_collapsed:
+		return {"ok": false, "reason": "멸망 또는 피점령 상태에서만 지하 저항군을 결집할 수 있습니다."}
+	if actor.resistance_cooldown_timer > 0.0:
+		return {
+			"ok": false,
+			"reason": "[지하 연락망 재정비 중] %d초 뒤에 다시 저항군을 결집할 수 있습니다." % int(ceil(actor.resistance_cooldown_timer))
+		}
+
+	actor.resistance_cooldown_timer = 10.0
+	actor.independence_progress = mini(100, actor.independence_progress + 34)
+
+	var occ_id: int = actor.occupied_by_nation_id
+	if occ_id >= 0 and nations.has(occ_id):
+		var occ: NationData = nations[occ_id]
+		if not occ.is_collapsed:
+			occ.resistance_unrest += 1
+
+	if actor.independence_progress >= 100:
+		actor.independence_progress = 0
+		actor.resistance_cooldown_timer = 0.0
+		actor.is_collapsed = false
+		actor.collapse_reason = ""
+		actor.is_devastated_ruin = false
+		actor.population = maxi(actor.population, 420)
+		actor.gold = maxi(actor.gold, 150)
+		actor.real_happiness = maxf(actor.real_happiness, 55.0)
+		actor.army_power = maxi(actor.army_power, 6)
+		actor.forced_truce_timer = 20.0
+
+		if actor.city_blocks_owner.size() > 0:
+			actor.city_blocks_owner[0] = actor_id
+		if occ_id >= 0 and nations.has(occ_id):
+			var occupier: NationData = nations[occ_id]
+			var freed := 0
+			for b_idx in range(actor.city_blocks_owner.size()):
+				if actor.city_blocks_owner[b_idx] == occ_id:
+					actor.city_blocks_owner[b_idx] = actor_id
+					freed += 1
+					if freed >= 3:
+						break
+			var restored := _restore_liberated_cells(occ_id, actor_id, 20)
+			occupier.occupied_cells_count = maxi(0, occupier.occupied_cells_count - restored)
+			actor.at_war_with.erase(occ_id)
+			occupier.at_war_with.erase(actor_id)
+			occupier._refresh_territory_state()
+
+		actor.occupied_by_nation_id = -1
+		actor._refresh_territory_state()
+		_territory_revision += 1
+
+		var msg_ind := "✊ [독립 만세!] %s의 지하 저항군이 마침내 독립을 쟁취하여 국가를 재건했습니다! (20초 보호 휴전)" % actor.nation_name
+		narration_requested.emit("독립 봉기 성공", msg_ind, actor.archetype)
+		return {"ok": true, "reason": msg_ind}
+
+	var msg_prog := "✊ [지하 저항군 결집] %s에서 비밀 독립운동이 확산되고 있습니다! (독립 게이지 %d%%)" % [
+		actor.nation_name, actor.independence_progress
+	]
+	narration_requested.emit("지하 저항군 활동", msg_prog, actor.archetype)
+	return {"ok": true, "reason": msg_prog}
 
 
 ## 평화 자치 반환 시 점령국(actor_id)이 차지했던 피점령국(target_id) 수도 주변 셀들을 원래 국가로 반환
@@ -1643,6 +1717,8 @@ func handle_network_action(actor_nation_id: int, action_type: String, payload: D
 			res = action_occupation_policy(actor_nation_id, target_id, str(payload.get("policy_type", "exploit")))
 		"self_reconstruct":
 			res = action_self_reconstruct(actor_nation_id)
+		"underground_resistance":
+			res = action_underground_resistance(actor_nation_id)
 
 	if bool(res.get("ok", false)):
 		NetworkManager.broadcast_world_snapshot(build_world_snapshot())
@@ -1699,9 +1775,11 @@ func _decode_owner_grid_rle(rle: Array) -> Array:
 
 func build_world_snapshot(force_full_territory: bool = false) -> Dictionary:
 	var n_states: Dictionary = {}
+	var init_cache := force_full_territory and _last_sent_nation_states.is_empty()
 	for nid: int in nations.keys():
 		var n: NationData = nations[nid]
-		n_states[str(nid)] = {
+		var nid_str := str(nid)
+		var full_d := {
 			"pop": n.population,
 			"gold": n.gold,
 			"hap": snappedf(n.real_happiness, 0.1),
@@ -1732,8 +1810,27 @@ func build_world_snapshot(force_full_territory: bool = false) -> Dictionary:
 			"rep_in": n.war_reparations_income,
 			"rep_debt": n.war_reparations_debt,
 			"garrison": n.occupation_garrison_level,
-			"res_unrest": n.resistance_unrest
+			"res_unrest": n.resistance_unrest,
+			"ind_prog": n.independence_progress,
+			"res_cd": snappedf(n.resistance_cooldown_timer, 0.1)
 		}
+		if force_full_territory:
+			n_states[nid_str] = full_d
+			if init_cache:
+				_last_sent_nation_states[nid_str] = full_d.duplicate(true)
+		else:
+			var prev_d: Dictionary = _last_sent_nation_states.get(nid_str, {})
+			if prev_d.is_empty():
+				n_states[nid_str] = full_d
+				_last_sent_nation_states[nid_str] = full_d.duplicate(true)
+			else:
+				var delta_d: Dictionary = {}
+				for k: Variant in full_d.keys():
+					if not prev_d.has(k) or full_d[k] != prev_d[k]:
+						delta_d[k] = full_d[k]
+				if not delta_d.is_empty():
+					n_states[nid_str] = delta_d
+					_last_sent_nation_states[nid_str] = full_d.duplicate(true)
 	var snap := {
 		"year": current_year,
 		"era": current_era,
@@ -1821,6 +1918,8 @@ func apply_world_snapshot(snap: Dictionary) -> void:
 		n.war_reparations_debt = int(d.get("rep_debt", n.war_reparations_debt))
 		n.occupation_garrison_level = int(d.get("garrison", n.occupation_garrison_level))
 		n.resistance_unrest = int(d.get("res_unrest", n.resistance_unrest))
+		n.independence_progress = int(d.get("ind_prog", n.independence_progress))
+		n.resistance_cooldown_timer = float(d.get("res_cd", n.resistance_cooldown_timer))
 		if d.has("war"):
 			var war_arr: Array[int] = []
 			for w_v: Variant in d["war"]:

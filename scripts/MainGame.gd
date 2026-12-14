@@ -29,6 +29,7 @@ var _zoom_box: VBoxContainer
 var _dock_collapsed: bool = false
 
 var target_info_label: Label
+var btn_resistance: Button
 var btn_peace_project: Button
 var btn_peace_aid: Button
 var btn_peace_mediate: Button
@@ -353,6 +354,14 @@ func _setup_ui_layer() -> void:
 	)
 	dock_vbox.add_child(inspect_city_btn)
 
+	btn_resistance = Button.new()
+	btn_resistance.text = "✊ 지하 저항군 결집 (0%)"
+	btn_resistance.tooltip_text = "멸망/피점령 상태에서 10초마다 저항군을 결집해 점령국을 압박하고 100% 달성 시 독립 부활합니다."
+	btn_resistance.visible = false
+	_style_retro_button(btn_resistance, Color("#FDE68A"), Color("#B45309"), Color("#451A03"))
+	btn_resistance.pressed.connect(_on_pressed_resistance)
+	dock_vbox.add_child(btn_resistance)
+
 	dock_vbox.add_child(HSeparator.new())
 
 	# 적극적 평화 루트 실시간 액션 4종
@@ -550,6 +559,14 @@ func _setup_ui_layer() -> void:
 		_on_simulation_restarted()
 	)
 	root_ui.add_child(lobby_modal)
+	lobby_modal.visibility_changed.connect(func():
+		if not sound_fx:
+			return
+		if lobby_modal.visible:
+			sound_fx.play_intro_bgm()
+		else:
+			sound_fx.stop_intro_bgm(0.8)
+	)
 	get_viewport().size_changed.connect(_update_responsive_hud)
 	_update_responsive_hud()
 
@@ -687,6 +704,7 @@ func _connect_game_manager_signals() -> void:
 	)
 	NetworkManager.state_snapshot_received.connect(func(snap: Dictionary):
 		GameManager.apply_world_snapshot(snap)
+		continent_view.refresh_territory_pixels()
 		_refresh_world_atmosphere()
 		_refresh_hud()
 		if skill_tree_modal.visible:
@@ -771,7 +789,9 @@ func _refresh_multiplayer_ui() -> void:
 	if lobby_btn:
 		if NetworkManager.is_multiplayer_active and NetworkManager.room_code != "":
 			var role_icon := "🎓" if NetworkManager.is_host else "🧑‍🎓"
-			lobby_btn.text = "%s 방 %s (%d명)" % [
+			var sync_icon := "🟢" if NetworkManager.ws_connected else "🔴재연결"
+			lobby_btn.text = "%s%s 방 %s (%d명)" % [
+				sync_icon,
 				role_icon,
 				NetworkManager.room_code,
 				NetworkManager.connected_players.size()
@@ -892,7 +912,7 @@ func _on_time_updated(yr: int, yr_prog: float, total_rem: float) -> void:
 	if secs != _last_hud_sec:
 		_last_hud_sec = secs
 		var local_n := GameManager.get_local_nation()
-		if local_n.attack_cooldown_timer > 0.0 or local_n.forced_truce_timer > 0.0 or local_n.naval_blockade_timer > 0.0 or local_n.agitation_cooldown_timer > 0.0 or not local_n.exploit_cooldowns.is_empty():
+		if local_n.attack_cooldown_timer > 0.0 or local_n.forced_truce_timer > 0.0 or local_n.naval_blockade_timer > 0.0 or local_n.agitation_cooldown_timer > 0.0 or local_n.resistance_cooldown_timer > 0.0 or not local_n.exploit_cooldowns.is_empty():
 			_refresh_hud()
 
 
@@ -967,6 +987,25 @@ func _refresh_hud() -> void:
 			occ_note,
 			revenge_note
 		]
+
+	# 멸망/피점령 상태일 때만 [지하 저항군 결집 / 독립 봉기] 버튼 활성화
+	if btn_resistance:
+		if local_n.is_collapsed:
+			btn_resistance.visible = true
+			if local_n.resistance_cooldown_timer > 0.0:
+				btn_resistance.disabled = true
+				btn_resistance.text = "✊ 지하 저항군 결집 (%d%% · 대기 %ds)" % [
+					local_n.independence_progress,
+					int(ceil(local_n.resistance_cooldown_timer))
+				]
+			elif local_n.independence_progress >= 68:
+				btn_resistance.disabled = false
+				btn_resistance.text = "🔥 독립 봉기 선언! (%d%% → 부활)" % local_n.independence_progress
+			else:
+				btn_resistance.disabled = false
+				btn_resistance.text = "✊ 지하 저항군 결집 (%d%% / 100%%)" % local_n.independence_progress
+		else:
+			btn_resistance.visible = false
 
 	# 자국이 폐허 상태이고 대상국이 폐허 이웃이 아니면 [자국 전후 복구] 모드로 전환
 	var target_is_ruin_other := GameManager.nations.has(tid) and tid != local_n.nation_id and (GameManager.nations[tid] as NationData).is_devastated_ruin
@@ -1044,6 +1083,19 @@ func _refresh_world_atmosphere() -> void:
 func _sync_if_host(res: Dictionary) -> void:
 	if bool(res.get("ok", false)) and NetworkManager.is_multiplayer_active and NetworkManager.is_host:
 		NetworkManager.broadcast_world_snapshot(GameManager.build_world_snapshot())
+
+
+func _on_pressed_resistance() -> void:
+	if NetworkManager.is_multiplayer_active and not NetworkManager.is_host:
+		NetworkManager.request_action_on_host("underground_resistance", {})
+		return
+	var res := GameManager.action_underground_resistance(GameManager.local_player_nation_id)
+	if not res["ok"]:
+		narration_bar.show_narration("지하 저항군 안내", "⚠️ " + str(res["reason"]), GameManager.get_local_nation().archetype)
+	_sync_if_host(res)
+	continent_view.refresh_territory_pixels()
+	_refresh_world_atmosphere()
+	_refresh_hud()
 
 
 func _on_pressed_peace_project() -> void:

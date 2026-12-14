@@ -54,6 +54,9 @@ enum TerritoryState {
 @export var city_blocks_owner: Array[int] = []  ## 도시 9개 구역(블록 0~8) 각각의 현재 점령국 ID (0번 = 시청)
 @export var occupation_garrison_level: int = 0  ## 점령지 군사 기지화 단계 (유지비 2배, 공격력 보너스)
 @export var resistance_unrest: int = 0          ## 강제 수탈로 인한 점령지 저항군 봉기 수치
+@export var independence_progress: int = 0      ## 멸망/피점령 시 지하 저항군 독립 게이지 (0~100)
+@export var resistance_cooldown_timer: float = 0.0 ## 지하 저항군 활동 재정비 쿨타임(초)
+var _peace_unrest_decay_ticks: int = 0          ## 평화 상태 시 저항군 수치 자연 감소 카운터
 var exploit_cooldowns: Dictionary = {}          ## target_id (int) -> 강제 수탈 남은 쿨타임(초)
 
 
@@ -329,9 +332,20 @@ func process_resource_tick(
 	gold_delta -= (occupation_upkeep + standing_military_upkeep)
 
 	# 강제 수탈로 인한 점령지 레지스탕스(저항군) 시위 피해
-	if resistance_unrest > 0:
+	if occupied_cells_count <= 0 and resistance_unrest > 0:
+		resistance_unrest = 0
+		_peace_unrest_decay_ticks = 0
+	elif resistance_unrest > 0:
 		army_power = maxi(4, army_power - 1)
 		happiness_delta -= float(mini(resistance_unrest, 4)) * 1.2
+		if not is_at_war():
+			# 평화 상태에서는 저항군 수치가 3틱마다 1씩 서서히 자연 진정됨
+			_peace_unrest_decay_ticks += 1
+			if _peace_unrest_decay_ticks >= 3:
+				_peace_unrest_decay_ticks = 0
+				resistance_unrest = maxi(0, resistance_unrest - 1)
+		else:
+			_peace_unrest_decay_ticks = 0
 
 	if is_at_war():
 		# 전쟁 중에는 전시 특수·약탈 경제로 당장은 플러스 현금흐름이 돌지만,

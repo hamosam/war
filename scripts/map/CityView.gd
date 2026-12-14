@@ -55,6 +55,7 @@ var _tex_wounded_clean: Array[Texture2D] = [
 
 var inspected_nation_id: int = 0
 var _anim_time: float = 0.0
+var _idle_redraw_accum: float = 0.0
 
 ## 도시 카메라 팬/줌
 var _cam_offset: Vector2 = Vector2.ZERO
@@ -549,8 +550,17 @@ func _process(delta: float) -> void:
 			if float(ex["timer"]) <= 0.0:
 				_active_explosions.remove_at(i)
 
-	_refresh_header()
-	_canvas_area.queue_redraw()
+	var has_active_fx := (not _active_missiles.is_empty()) or (not _active_explosions.is_empty())
+	if has_active_fx:
+		_idle_redraw_accum = 0.0
+		_refresh_header()
+		_canvas_area.queue_redraw()
+	else:
+		_idle_redraw_accum += delta
+		if _idle_redraw_accum >= 0.10:
+			_idle_redraw_accum = 0.0
+			_refresh_header()
+			_canvas_area.queue_redraw()
 
 
 func _on_draw_city_canvas() -> void:

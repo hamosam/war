@@ -4,8 +4,14 @@ extends Node
 ## 8비트 승리 팡파르(3초 후 뚝 끊김), 마을 대피 사이렌, 타자기 효과음, 평화 불꽃놀이 차임을 재생합니다.
 
 const SAMPLE_RATE: int = 22050
+const INTRO_BGM_PATH: String = "res://assets/audio/intro_bgm.mp3"
+
 var _player: AudioStreamPlayer
 var _blip_player: AudioStreamPlayer
+var _bgm_player: AudioStreamPlayer
+var _bgm_tween: Tween
+var _bgm_want_playing: bool = false
+var _web_audio_unlocked: bool = false
 
 
 func _ready() -> void:
@@ -17,12 +23,81 @@ func _ready() -> void:
 	_blip_player.volume_db = -15.0
 	add_child(_blip_player)
 
+	_bgm_player = AudioStreamPlayer.new()
+	_bgm_player.volume_db = -10.0
+	add_child(_bgm_player)
+
+
+func _input(event: InputEvent) -> void:
+	if not _bgm_want_playing or not _bgm_player:
+		return
+	var is_gesture := false
+	if event is InputEventMouseButton and event.pressed:
+		is_gesture = true
+	elif event is InputEventScreenTouch and event.pressed:
+		is_gesture = true
+	elif event is InputEventKey and event.pressed and not event.echo:
+		is_gesture = true
+	if not is_gesture:
+		return
+	if not _bgm_player.playing:
+		_bgm_player.play()
+		_web_audio_unlocked = true
+	elif OS.has_feature("web") and not _web_audio_unlocked:
+		# 웹 브라우저 자동재생 정책으로 무음 대기 중일 수 있어 첫 터치/클릭 시 재생 재개
+		_web_audio_unlocked = true
+		_bgm_player.play()
+
 
 func stop_all() -> void:
 	if _player and _player.playing:
 		_player.stop()
 	if _blip_player and _blip_player.playing:
 		_blip_player.stop()
+	stop_intro_bgm(0.0)
+
+
+func play_intro_bgm() -> void:
+	_bgm_want_playing = true
+	if not _bgm_player:
+		return
+	if _bgm_tween and _bgm_tween.is_valid():
+		_bgm_tween.kill()
+	if _bgm_player.stream == null:
+		var loaded := ResourceLoader.load(INTRO_BGM_PATH)
+		if loaded is AudioStreamMP3:
+			loaded.loop = true
+			_bgm_player.stream = loaded
+		elif loaded is AudioStream:
+			_bgm_player.stream = loaded
+	if _bgm_player.stream == null:
+		return
+	if _bgm_player.playing:
+		_bgm_player.volume_db = -10.0
+		return
+	_bgm_player.volume_db = -24.0
+	_bgm_player.play()
+	_bgm_tween = create_tween()
+	_bgm_tween.tween_property(_bgm_player, "volume_db", -10.0, 0.8)
+
+
+func stop_intro_bgm(fade_sec: float = 0.7) -> void:
+	_bgm_want_playing = false
+	if not _bgm_player:
+		return
+	if _bgm_tween and _bgm_tween.is_valid():
+		_bgm_tween.kill()
+	if not _bgm_player.playing:
+		return
+	if fade_sec <= 0.05:
+		_bgm_player.stop()
+		return
+	_bgm_tween = create_tween()
+	_bgm_tween.tween_property(_bgm_player, "volume_db", -45.0, fade_sec)
+	_bgm_tween.tween_callback(func():
+		if not _bgm_want_playing and _bgm_player:
+			_bgm_player.stop()
+	)
 
 
 func play_typewriter_blip(pitch_hz: float = 660.0) -> void:

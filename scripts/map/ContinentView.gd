@@ -73,6 +73,7 @@ var _tex_fallen: Array[Texture2D] = [
 var is_micro_lod: bool = true
 var selected_target_nation_id: int = 1
 var _anim_time: float = 0.0
+var _idle_redraw_accum: float = 0.0
 
 ## 실시간 걸어 다니는 픽셀 주민, 영토 건물, 해군/공군 기지, 미사일/유닛/이펙트 배열
 var _citizens_by_nation: Dictionary = {}   ## nation_id -> Array[Dictionary]
@@ -570,7 +571,7 @@ func _unhandled_input(event: InputEvent) -> void:
 
 
 func _process(delta: float) -> void:
-	if not GameManager.is_match_running or GameManager.is_teacher_paused:
+	if not visible or not GameManager.is_match_running or GameManager.is_teacher_paused:
 		return
 
 	var scaled_delta := delta * GameManager.speed_multiplier
@@ -629,7 +630,15 @@ func _process(delta: float) -> void:
 		if float(ex["timer"]) <= 0.0:
 			_explosion_effects.remove_at(i)
 
-	queue_redraw()
+	var has_active_fx := (not _active_unit_transits.is_empty()) or (not _missile_projectiles.is_empty()) or (not _smoke_particles.is_empty()) or (not _fireworks_effects.is_empty()) or (not _explosion_effects.is_empty())
+	if has_active_fx:
+		_idle_redraw_accum = 0.0
+		queue_redraw()
+	else:
+		_idle_redraw_accum += delta
+		if _idle_redraw_accum >= 0.08:
+			_idle_redraw_accum = 0.0
+			queue_redraw()
 
 
 func _draw() -> void:

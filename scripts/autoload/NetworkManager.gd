@@ -50,6 +50,10 @@ var last_student_hb_wall: float = 0.0
 var roster_prune_timer: float = 0.0
 var _snapshot_cooldown: float = 0.0
 var _pending_snapshot: bool = false
+var _client_needs_resync: bool = false
+var _roster_sync_pending: bool = false
+var _roster_sync_timer: float = 0.0
+var _last_client_action_msec: int = 0
 
 ## 접속자 명단: uid (String) -> {"uid": String, "peer_id": int, "name": String, "nation_id": int, "archetype": int, "is_host": bool, "last_seen": float}
 var connected_players: Dictionary = {}
@@ -115,6 +119,12 @@ func _process(delta: float) -> void:
 		if _snapshot_cooldown <= 0.0 and _pending_snapshot:
 			_pending_snapshot = false
 			broadcast_world_snapshot(GameManager.build_world_snapshot())
+	if is_host and _roster_sync_pending:
+		_roster_sync_timer = maxf(0.0, _roster_sync_timer - delta)
+		if _roster_sync_timer <= 0.0:
+			_roster_sync_pending = false
+			_roster_sync_timer = 1.0
+			_relay_to_all({"cmd": "sync_roster", "roster": connected_players})
 
 
 # =============================================================================
@@ -384,22 +394,31 @@ func _on_mqtt_subscribed() -> void:
 			register_retry_timer = 0.0
 			_send_register_student()
 		else:
-			# 재연결 후 즉시 하트비트 송신
+			# 재연결 후 즉시 하트비트 송신 (밀린 스냅샷 재동기화 요청 포함)
 			last_student_hb_wall = Time.get_unix_time_from_system()
-			_send_student_heartbeat_now()
+			_send_student_heartbeat_now(_client_needs_resync)
+			_client_needs_resync = false
 
 
 func _on_mqtt_disconnected() -> void:
 	if ws_connected:
 		ws_connected = false
 		ws_connecting = false
+		if play_mode == "client" and client_joined:
+			_client_needs_resync = true
 		connection_status_changed.emit("연결 끊김 — 자동 재연결 시도 중...", false)
 	elif ws_connecting:
 		if not _try_next_fallback_broker():
 			ws_connecting = false
-			is_multiplayer_active = false
-			play_mode = "solo_ai"
-			connection_status_changed.emit("중계 네트워크에 연결할 수 없습니다.", false)
+			if play_mode == "client" and client_joined:
+				# 이미 입장한 수업 방이면 solo_ai로 이탈하지 않고 계속 재연결 유지
+				_client_needs_resync = true
+				reconnect_timer = 0.0
+				connection_status_changed.emit("연결 끊김 — 방 [%s] 재연결 대기 중..." % room_code, false)
+			else:
+				is_multiplayer_active = false
+				play_mode = "solo_ai"
+				connection_status_changed.emit("중계 네트워크에 연결할 수 없습니다.", false)
 
 
 func _send_mqtt_ping() -> void:
@@ -416,12 +435,13 @@ func _send_register_student() -> void:
 		})
 
 
-func _send_student_heartbeat_now() -> void:
+func _send_student_heartbeat_now(needs_sync: bool = false) -> void:
 	if play_mode == "client" and ws_connected:
 		_relay_to_host({
 			"cmd": "student_heartbeat",
 			"uid": _get_or_create_student_uid(),
-			"name": local_display_name
+			"name": local_display_name,
+			"needs_sync": needs_sync
 		})
 
 
@@ -537,6 +557,10 @@ func _allocate_nation_slot(uid: String) -> int:
 	return connected_players.size() % max_slots
 
 
+func _schedule_roster_sync() -> void:
+	_roster_sync_pending = true
+
+
 func _handle_relay_payload(from_pid: int, from_uid: String, p: Dictionary) -> void:
 	var cmd := str(p.get("cmd", ""))
 	if play_mode == "host":
@@ -570,7 +594,7 @@ func _handle_relay_payload(from_pid: int, from_uid: String, p: Dictionary) -> vo
 					"assignments": host_assignments,
 					"snapshot": GameManager.build_world_snapshot(true) if host_simulation_started else {}
 				})
-				_relay_to_all({"cmd": "sync_roster", "roster": connected_players})
+				_schedule_roster_sync()
 				connection_status_changed.emit(
 					"방 코드: %s (%s · 접속 %d명)" % [room_code, get_active_broker_label(), connected_players.size()],
 					true
@@ -593,8 +617,13 @@ func _handle_relay_payload(from_pid: int, from_uid: String, p: Dictionary) -> vo
 					"is_host": false,
 					"last_seen": Time.get_unix_time_from_system()
 				}
+				if host_simulation_started and bool(p.get("needs_sync", false)):
+					_relay_to_peer(from_pid, {
+						"cmd": "world_snapshot",
+						"snapshot": GameManager.build_world_snapshot(true)
+					})
 				if is_new:
-					_relay_to_all({"cmd": "sync_roster", "roster": connected_players})
+					_schedule_roster_sync()
 					connection_status_changed.emit(
 						"방 코드: %s (%s · 접속 %d명)" % [room_code, get_active_broker_label(), connected_players.size()],
 						true
@@ -605,7 +634,7 @@ func _handle_relay_payload(from_pid: int, from_uid: String, p: Dictionary) -> vo
 				var s_uid := str(p.get("uid", from_uid))
 				if s_uid != "" and connected_players.has(s_uid):
 					connected_players.erase(s_uid)
-					_relay_to_all({"cmd": "sync_roster", "roster": connected_players})
+					_schedule_roster_sync()
 					connection_status_changed.emit(
 						"방 코드: %s (%s · 접속 %d명)" % [room_code, get_active_broker_label(), connected_players.size()],
 						true
@@ -670,6 +699,9 @@ func _handle_relay_payload(from_pid: int, from_uid: String, p: Dictionary) -> vo
 				if roster is Dictionary and not (roster as Dictionary).is_empty():
 					connected_players = roster
 				simulation_started_from_host.emit(cnt, mseed, assigns)
+				var start_snap: Variant = p.get("snapshot", {})
+				if start_snap is Dictionary and not (start_snap as Dictionary).is_empty():
+					state_snapshot_received.emit(start_snap)
 				connection_status_changed.emit(
 					"방 [%s] 실시간 수업 진행 중! (접속 %d명)" % [room_code, connected_players.size()],
 					true
@@ -730,13 +762,14 @@ func broadcast_start_simulation(nation_count: int, map_seed: int, ai_fill_empty:
 
 	# 호스트 로컬 먼저 시뮬레이션 시작
 	simulation_started_from_host.emit(host_nation_count, host_map_seed, host_assignments)
-	# 전 학생 클라이언트에게 브로드캐스트
+	# 전 학생 클라이언트에게 브로드캐스트 (초기 전체 스냅샷 동봉)
 	_relay_to_all({
 		"cmd": "start_simulation",
 		"nation_count": host_nation_count,
 		"map_seed": host_map_seed,
 		"assignments": host_assignments,
-		"roster": connected_players
+		"roster": connected_players,
+		"snapshot": GameManager.build_world_snapshot(true)
 	})
 	lobby_updated.emit(connected_players)
 
@@ -748,7 +781,7 @@ func broadcast_world_snapshot(snapshot: Dictionary) -> void:
 	if _snapshot_cooldown > 0.0:
 		_pending_snapshot = true
 		return
-	_snapshot_cooldown = 0.35
+	_snapshot_cooldown = 0.9
 	_pending_snapshot = false
 	_relay_to_all({
 		"cmd": "world_snapshot",
@@ -787,6 +820,11 @@ func request_action_on_host(action_type: String, payload: Dictionary) -> void:
 	if not ws_connected:
 		action_feedback_received.emit(false, "중계 서버에 재연결 중입니다. 잠시 후 다시 시도하세요.")
 		return
+	var now_msec := Time.get_ticks_msec()
+	if now_msec - _last_client_action_msec < 350:
+		return
+	_last_client_action_msec = now_msec
+	action_feedback_received.emit(true, "⏳ 호스트에 요청 전송 중...")
 	_relay_to_host({
 		"cmd": "request_action",
 		"uid": local_uid,
