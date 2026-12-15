@@ -15,7 +15,7 @@ signal game_ended_from_host(receipt: Dictionary)
 
 ## Render 등에 배포한 전용 WebSocket 중계 서버 주소 (예: "wss://내서버이름.onrender.com")
 ## 비어 있으면 기존 공용 MQTT 브로커로 연결됩니다.
-const DEDICATED_RELAY_URL: String = ""
+const DEDICATED_RELAY_URL: String = "wss://war-5syw.onrender.com"
 
 const DEFAULT_RELAY_URL: String = "wss://broker.emqx.io:8084/mqtt"
 const FALLBACK_BROKERS: Array[String] = [
