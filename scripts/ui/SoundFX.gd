@@ -5,12 +5,21 @@ extends Node
 
 const SAMPLE_RATE: int = 22050
 const INTRO_BGM_PATH: String = "res://assets/audio/intro_bgm.mp3"
+const MID_BGM_PATH: String = "res://assets/audio/mid_bgm.mp3"
+const LATE_BGM_PATH: String = "res://assets/audio/late_bgm.mp3"
+const WAR_CANNON_PATH: String = "res://assets/audio/war_cannon.mp3"
+const AIR_RAID_SIREN_PATH: String = "res://assets/audio/air_raid_siren.mp3"
 
 var _player: AudioStreamPlayer
 var _blip_player: AudioStreamPlayer
 var _bgm_player: AudioStreamPlayer
+var _war_sfx_player: AudioStreamPlayer
+var _siren_player: AudioStreamPlayer
 var _bgm_tween: Tween
+var _siren_tween: Tween
+var _last_siren_msec: int = -999999
 var _bgm_want_playing: bool = false
+var _current_bgm_path: String = ""
 var _web_audio_unlocked: bool = false
 
 
@@ -26,6 +35,14 @@ func _ready() -> void:
 	_bgm_player = AudioStreamPlayer.new()
 	_bgm_player.volume_db = -10.0
 	add_child(_bgm_player)
+
+	_war_sfx_player = AudioStreamPlayer.new()
+	_war_sfx_player.volume_db = -4.0
+	add_child(_war_sfx_player)
+
+	_siren_player = AudioStreamPlayer.new()
+	_siren_player.volume_db = -6.0
+	add_child(_siren_player)
 
 
 func _input(event: InputEvent) -> void:
@@ -54,26 +71,83 @@ func stop_all() -> void:
 		_player.stop()
 	if _blip_player and _blip_player.playing:
 		_blip_player.stop()
+	if _war_sfx_player and _war_sfx_player.playing:
+		_war_sfx_player.stop()
+	if _siren_tween and _siren_tween.is_valid():
+		_siren_tween.kill()
+	if _siren_player and _siren_player.playing:
+		_siren_player.stop()
 	stop_intro_bgm(0.0)
 
 
+func play_air_raid_siren(volume_db: float = -6.0, play_duration: float = 6.5, cooldown_sec: float = 18.0) -> void:
+	if not _siren_player:
+		return
+	var now_msec := Time.get_ticks_msec()
+	if (now_msec - _last_siren_msec) < int(cooldown_sec * 1000.0):
+		return
+	if _siren_player.stream == null:
+		var loaded := ResourceLoader.load(AIR_RAID_SIREN_PATH)
+		if loaded is AudioStreamMP3:
+			loaded.loop = false
+			_siren_player.stream = loaded
+		elif loaded is AudioStream:
+			_siren_player.stream = loaded
+	if _siren_player.stream == null:
+		return
+	_last_siren_msec = now_msec
+	if _siren_tween and _siren_tween.is_valid():
+		_siren_tween.kill()
+	_siren_player.volume_db = volume_db
+	_siren_player.play()
+	_siren_tween = create_tween()
+	_siren_tween.tween_interval(maxf(1.0, play_duration - 1.5))
+	_siren_tween.tween_property(_siren_player, "volume_db", -40.0, 1.5)
+	_siren_tween.tween_callback(func():
+		if _siren_player and _siren_player.playing:
+			_siren_player.stop()
+	)
+
+
+func play_war_cannon(volume_db: float = -4.0) -> void:
+	if not _war_sfx_player:
+		return
+	if _war_sfx_player.stream == null:
+		var loaded := ResourceLoader.load(WAR_CANNON_PATH)
+		if loaded is AudioStreamMP3:
+			loaded.loop = false
+			_war_sfx_player.stream = loaded
+		elif loaded is AudioStream:
+			_war_sfx_player.stream = loaded
+	if _war_sfx_player.stream == null:
+		return
+	_war_sfx_player.volume_db = volume_db
+	_war_sfx_player.play()
+
+
 func play_intro_bgm() -> void:
+	play_bgm(INTRO_BGM_PATH)
+
+
+func play_bgm(path: String) -> void:
 	_bgm_want_playing = true
 	if not _bgm_player:
 		return
 	if _bgm_tween and _bgm_tween.is_valid():
 		_bgm_tween.kill()
-	if _bgm_player.stream == null:
-		var loaded := ResourceLoader.load(INTRO_BGM_PATH)
+	if _current_bgm_path == path and _bgm_player.stream != null and _bgm_player.playing:
+		_bgm_player.volume_db = -10.0
+		return
+	if _current_bgm_path != path or _bgm_player.stream == null:
+		_bgm_player.stop()
+		_current_bgm_path = path
+		var loaded := ResourceLoader.load(path)
 		if loaded is AudioStreamMP3:
 			loaded.loop = true
 			_bgm_player.stream = loaded
 		elif loaded is AudioStream:
 			_bgm_player.stream = loaded
 	if _bgm_player.stream == null:
-		return
-	if _bgm_player.playing:
-		_bgm_player.volume_db = -10.0
 		return
 	_bgm_player.volume_db = -24.0
 	_bgm_player.play()

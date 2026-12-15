@@ -1,0 +1,9 @@
+[gd_resource type="FontVariation" load_steps=3 format=3]
+
+[ext_resource type="FontFile" path="res://assets/fonts/GowunBatang-Bold.ttf" id="1_batang"]
+[ext_resource type="FontFile" path="res://assets/fonts/NotoEmoji.ttf" id="2_emoji"]
+
+[resource]
+base_font = ExtResource("1_batang")
+fallbacks = Array[Font]([ExtResource("2_emoji")])
+spacing_glyph = 1

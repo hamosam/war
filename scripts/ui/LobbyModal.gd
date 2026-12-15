@@ -12,6 +12,8 @@ var _tex_bg: Texture2D = preload("res://assets/ui/lobby_continent_bg.jpg")
 var _tex_solo: Texture2D = preload("res://assets/ui/card_solo_ai.jpg")
 var _tex_student: Texture2D = preload("res://assets/ui/card_student_join.jpg")
 var _tex_teacher: Texture2D = preload("res://assets/ui/card_teacher_host.jpg")
+var _font_title: Font = preload("res://assets/ui/lobby_title_font.tres")
+var _font_body: Font = preload("res://assets/ui/lobby_body_font.tres")
 
 var status_label: Label
 var sound_btn: Button
@@ -86,6 +88,9 @@ func open_modal(is_boot: bool = false) -> void:
 func _build_ui() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	mouse_filter = Control.MOUSE_FILTER_STOP
+	var lobby_theme := Theme.new()
+	lobby_theme.default_font = _font_body
+	theme = lobby_theme
 
 	# 1. 대륙 일러스트 배경 + 딥 네이비 비네팅
 	var bg_rect := TextureRect.new()
@@ -153,20 +158,24 @@ func _build_ui() -> void:
 	_title_lbl.text = "👑 잿빛 왕관 (The Ashen Crown)"
 	_title_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_title_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_title_lbl.add_theme_color_override("font_color", Color("#FAF6EE"))
+	_title_lbl.add_theme_font_override("font", _font_title)
+	_title_lbl.add_theme_color_override("font_color", Color("#FFF3CC"))
 	_title_lbl.add_theme_color_override("font_outline_color", Color("#080D1A"))
+	_title_lbl.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.72))
 	_title_lbl.add_theme_constant_override("outline_size", 6)
-	_title_lbl.add_theme_font_size_override("font_size", 35)
+	_title_lbl.add_theme_constant_override("shadow_offset_y", 3)
+	_title_lbl.add_theme_font_size_override("font_size", 40)
 	title_vbox.add_child(_title_lbl)
 
 	_sub_lbl = Label.new()
 	_sub_lbl.text = "\"평화와 전쟁의 갈림길 — 21년 뒤 우리가 받게 될 영수증은?\""
 	_sub_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_sub_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_sub_lbl.add_theme_font_override("font", _font_title)
 	_sub_lbl.add_theme_color_override("font_color", Color("#FDE68A"))
 	_sub_lbl.add_theme_color_override("font_outline_color", Color("#080D1A"))
 	_sub_lbl.add_theme_constant_override("outline_size", 4)
-	_sub_lbl.add_theme_font_size_override("font_size", 16)
+	_sub_lbl.add_theme_font_size_override("font_size", 17)
 	title_vbox.add_child(_sub_lbl)
 
 	# -------------------------------------------------------------------------
@@ -214,8 +223,9 @@ func _build_ui() -> void:
 	rule_lbl.text = "🤝 공동 프로젝트·구호·문화 축제로 <푸른 왕관>을 지키거나, ⚔️ 군비·점령·선동의 끝에서 <잿빛 왕관>을 마주하게 됩니다."
 	rule_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	rule_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	rule_lbl.add_theme_font_override("font", _font_title)
 	rule_lbl.add_theme_color_override("font_color", Color("#FDE68A"))
-	rule_lbl.add_theme_font_size_override("font_size", 14)
+	rule_lbl.add_theme_font_size_override("font_size", 15)
 	b_vbox.add_child(rule_lbl)
 
 	var status_row := HBoxContainer.new()
@@ -324,8 +334,11 @@ func _create_art_card(art_tex: Texture2D, sub_text: String, title_text: String, 
 
 	var tit_l := Label.new()
 	tit_l.text = title_text
+	tit_l.add_theme_font_override("font", _font_title)
 	tit_l.add_theme_color_override("font_color", Color("#FAF6EE"))
-	tit_l.add_theme_font_size_override("font_size", 21)
+	tit_l.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.7))
+	tit_l.add_theme_constant_override("shadow_offset_y", 2)
+	tit_l.add_theme_font_size_override("font_size", 22)
 	tvb.add_child(tit_l)
 
 	# 본문 여백 컨테이너

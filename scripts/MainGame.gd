@@ -54,6 +54,7 @@ var city_view: CityView
 var view_toggle_btn: Button
 
 var _project_cycle_idx: int = 0
+var _first_war_siren_played: bool = false
 const PROJECT_NAMES: Array[String] = ["평화의 다리", "국제 학교", "친환경 발전소"]
 
 
@@ -240,6 +241,7 @@ func _setup_ui_layer() -> void:
 	hud_alert_banner.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	hud_alert_banner.add_theme_color_override("font_color", Color("#FF5252"))
 	hud_alert_banner.add_theme_font_size_override("font_size", 15)
+	_first_war_siren_played = false
 	hud_alert_banner.visible = false
 	top_vbox.add_child(hud_alert_banner)
 
@@ -559,14 +561,7 @@ func _setup_ui_layer() -> void:
 		_on_simulation_restarted()
 	)
 	root_ui.add_child(lobby_modal)
-	lobby_modal.visibility_changed.connect(func():
-		if not sound_fx:
-			return
-		if lobby_modal.visible:
-			sound_fx.play_intro_bgm()
-		else:
-			sound_fx.stop_intro_bgm(0.8)
-	)
+	lobby_modal.visibility_changed.connect(_sync_intro_early_bgm)
 	get_viewport().size_changed.connect(_update_responsive_hud)
 	_update_responsive_hud()
 
@@ -612,6 +607,7 @@ func _style_retro_button(btn: Button, bg_col: Color, border_col: Color, text_col
 
 func _connect_game_manager_signals() -> void:
 	GameManager.year_changed.connect(func(_yr: int, _era: int, _title: String):
+		_sync_intro_early_bgm()
 		_refresh_hud()
 		if skill_tree_modal.visible:
 			skill_tree_modal.refresh_tree_state()
@@ -657,6 +653,12 @@ func _connect_game_manager_signals() -> void:
 		if city_view.visible and (city_view.inspected_nation_id == def_id or city_view.inspected_nation_id == att_id):
 			city_view.trigger_bombardment_vfx()
 			city_view.refresh_live_view()
+		if sound_fx:
+			if not _first_war_siren_played:
+				_first_war_siren_played = true
+				sound_fx.play_air_raid_siren()
+			if att_id == GameManager.local_player_nation_id or def_id == GameManager.local_player_nation_id:
+				sound_fx.play_war_cannon()
 		camera_ctrl.trigger_camera_shake(11.0 if outcome == "repelled" else (9.0 if unit_type == "air_force" else 5.0))
 		narration_bar.show_narration("전선 긴급 보고", str(payload.get("message", "")), GameManager.get_local_nation().archetype)
 		_refresh_world_atmosphere()
@@ -682,6 +684,8 @@ func _connect_game_manager_signals() -> void:
 	GameManager.global_crisis_triggered.connect(func(_ctype: String, desc: String):
 		hud_alert_banner.text = "⚠️ " + desc
 		hud_alert_banner.visible = true
+		if sound_fx:
+			sound_fx.play_air_raid_siren()
 		narration_bar.show_narration("대륙 비상 경보", desc, ThemeProfile.Archetype.INDUSTRY_WAR)
 		_refresh_world_atmosphere()
 	)
@@ -738,6 +742,8 @@ func _connect_game_manager_signals() -> void:
 			continent_view.refresh_territory_pixels()
 			if city_view.visible and (city_view.inspected_nation_id == def_id or city_view.inspected_nation_id == att_id):
 				city_view.trigger_bombardment_vfx()
+			if sound_fx and (att_id == GameManager.local_player_nation_id or def_id == GameManager.local_player_nation_id):
+				sound_fx.play_war_cannon()
 			camera_ctrl.trigger_camera_shake(11.0 if outcome == "repelled" else (9.0 if unit_type == "air_force" else 5.0))
 			narration_bar.show_narration("전선 긴급 보고", str(payload.get("message", "")), GameManager.get_local_nation().archetype)
 		elif ev_type == "peace":
@@ -827,7 +833,22 @@ func _update_responsive_hud() -> void:
 		_zoom_box.visible = (city_view == null or not city_view.visible)
 
 
+func _sync_intro_early_bgm() -> void:
+	if not sound_fx:
+		return
+	if (lobby_modal != null and lobby_modal.visible) or (GameManager.is_match_running and GameManager.current_year <= 7):
+		sound_fx.play_bgm(SoundFX.INTRO_BGM_PATH)
+	elif GameManager.is_match_running and GameManager.current_year <= 14:
+		sound_fx.play_bgm(SoundFX.MID_BGM_PATH)
+	elif GameManager.is_match_running:
+		sound_fx.play_bgm(SoundFX.LATE_BGM_PATH)
+	else:
+		sound_fx.stop_intro_bgm(1.2)
+
+
 func _on_simulation_restarted() -> void:
+	_first_war_siren_played = false
+	_sync_intro_early_bgm()
 	hud_alert_banner.visible = false
 	continent_view.rebuild_from_game_manager()
 	var local_n := GameManager.get_local_nation()
