@@ -13,6 +13,10 @@ signal action_feedback_received(ok: bool, message: String)
 signal world_event_received(event_type: String, payload: Dictionary)
 signal game_ended_from_host(receipt: Dictionary)
 
+## Render 등에 배포한 전용 WebSocket 중계 서버 주소 (예: "wss://내서버이름.onrender.com")
+## 비어 있으면 기존 공용 MQTT 브로커로 연결됩니다.
+const DEDICATED_RELAY_URL: String = ""
+
 const DEFAULT_RELAY_URL: String = "wss://broker.emqx.io:8084/mqtt"
 const FALLBACK_BROKERS: Array[String] = [
 	"wss://broker.emqx.io:8084/mqtt",
@@ -34,8 +38,11 @@ var local_peer_id: int = 1
 var local_uid: String = ""
 var local_display_name: String = "교사(호스트)"
 
-## MQTT-over-WebSocket 상태
+## MQTT-over-WebSocket & 전용 WebSocket 상태
 var mqtt := MqttWsClient.new()
+var _direct_ws := WebSocketPeer.new()
+var _direct_ws_open: bool = false
+var _use_direct_ws: bool = false
 var ws_url: String = DEFAULT_RELAY_URL
 var room_code: String = ""
 var ws_connected: bool = false
@@ -137,7 +144,11 @@ func host_classroom_game(
 	resume_code: String = ""
 ) -> Dictionary:
 	leave_network()
-	ws_url = relay_url.strip_edges() if relay_url.strip_edges() != "" else DEFAULT_RELAY_URL
+	_use_direct_ws = (DEDICATED_RELAY_URL.strip_edges() != "")
+	if _use_direct_ws:
+		ws_url = DEDICATED_RELAY_URL.strip_edges()
+	else:
+		ws_url = relay_url.strip_edges() if relay_url.strip_edges() != "" else DEFAULT_RELAY_URL
 	play_mode = "host"
 	is_multiplayer_active = true
 	is_host = true
@@ -173,7 +184,7 @@ func host_classroom_game(
 	host_keepalive_timer = 0.0
 	roster_prune_timer = 0.0
 
-	var err := mqtt.connect_broker(ws_url)
+	var err := _connect_transport(ws_url)
 	if err != OK:
 		ws_connecting = false
 		is_multiplayer_active = false
@@ -183,7 +194,7 @@ func host_classroom_game(
 		connection_status_changed.emit(fail_msg, false)
 		return {"ok": false, "reason": fail_msg}
 
-	var opening_msg := "교실 방 [%s] 여는 중..." % room_code
+	var opening_msg := "전용 서버 깨우는 중 · 방 [%s] 여는 중..." % room_code if _use_direct_ws else "교실 방 [%s] 여는 중..." % room_code
 	connection_status_changed.emit(opening_msg, false)
 	lobby_updated.emit(connected_players)
 	return {"ok": true, "reason": opening_msg, "room_code": room_code}
@@ -201,7 +212,11 @@ func join_classroom_game(
 		return {"ok": false, "reason": err_msg}
 
 	leave_network()
-	ws_url = relay_url.strip_edges() if relay_url.strip_edges() != "" else DEFAULT_RELAY_URL
+	_use_direct_ws = (DEDICATED_RELAY_URL.strip_edges() != "")
+	if _use_direct_ws:
+		ws_url = DEDICATED_RELAY_URL.strip_edges()
+	else:
+		ws_url = relay_url.strip_edges() if relay_url.strip_edges() != "" else DEFAULT_RELAY_URL
 	play_mode = "client"
 	is_multiplayer_active = true
 	is_host = false
@@ -220,7 +235,7 @@ func join_classroom_game(
 	register_retry_timer = 0.0
 	last_student_hb_wall = Time.get_unix_time_from_system()
 
-	var err := mqtt.connect_broker(ws_url)
+	var err := _connect_transport(ws_url)
 	if err != OK:
 		ws_connecting = false
 		is_multiplayer_active = false
@@ -229,7 +244,7 @@ func join_classroom_game(
 		connection_status_changed.emit(fail_msg, false)
 		return {"ok": false, "reason": fail_msg}
 
-	var join_msg := "방 [%s]에 입장 중..." % room_code
+	var join_msg := "전용 서버 연결 중 · 방 [%s] 입장 중..." % room_code if _use_direct_ws else "방 [%s]에 입장 중..." % room_code
 	connection_status_changed.emit(join_msg, false)
 	return {"ok": true, "reason": join_msg}
 
@@ -238,6 +253,10 @@ func leave_network() -> void:
 	if play_mode == "client" and ws_connected and local_uid != "":
 		_relay_to_host({"cmd": "student_leave", "uid": local_uid})
 	mqtt.close()
+	if _direct_ws.get_ready_state() != WebSocketPeer.STATE_CLOSED:
+		_direct_ws.close()
+	_direct_ws_open = false
+	_use_direct_ws = false
 	play_mode = "solo_ai"
 	is_multiplayer_active = false
 	is_host = false
@@ -253,6 +272,8 @@ func leave_network() -> void:
 
 
 func get_active_broker_label() -> String:
+	if _use_direct_ws:
+		return "전용 WebSocket 서버"
 	var url := FALLBACK_BROKERS[mini(broker_try_idx, FALLBACK_BROKERS.size() - 1)] if ws_url == DEFAULT_RELAY_URL else ws_url
 	if "emqx" in url:
 		return "EMQX 공용 중계"
@@ -290,8 +311,75 @@ func get_human_assigned_nation_id(assignments: Dictionary) -> int:
 # 2. MQTT 폴링, 폴백 브로커 전환, 자동 재연결, 하트비트 & 명단 정리
 # =============================================================================
 
+func _connect_transport(target_url: String) -> int:
+	if _use_direct_ws:
+		if _direct_ws.get_ready_state() != WebSocketPeer.STATE_CLOSED:
+			_direct_ws.close()
+		_direct_ws = WebSocketPeer.new()
+		_direct_ws.inbound_buffer_size = 524288
+		_direct_ws.outbound_buffer_size = 524288
+		_direct_ws_open = false
+		return _direct_ws.connect_to_url(target_url)
+	return mqtt.connect_broker(target_url)
+
+
+func _poll_direct_ws() -> void:
+	if not ws_connecting and not _direct_ws_open:
+		return
+	_direct_ws.poll()
+	var state := _direct_ws.get_ready_state()
+	if state == WebSocketPeer.STATE_OPEN:
+		if not _direct_ws_open:
+			_direct_ws_open = true
+			_direct_ws.send_text(JSON.stringify({
+				"type": "join",
+				"room": room_code,
+				"role": play_mode,
+				"uid": local_uid
+			}))
+		while _direct_ws.get_available_packet_count() > 0:
+			var raw_str := _direct_ws.get_packet().get_string_from_utf8()
+			var parsed: Variant = JSON.parse_string(raw_str)
+			if not (parsed is Dictionary):
+				continue
+			var msg: Dictionary = parsed
+			var mtype := str(msg.get("type", ""))
+			if mtype == "joined":
+				ws_connected = true
+				ws_connecting = false
+				connect_timeout = 0.0
+				if play_mode == "host":
+					room_code_ready.emit(room_code)
+					_relay_to_all({"cmd": "sync_roster", "roster": connected_players})
+					if host_simulation_started:
+						_relay_to_all({"cmd": "world_snapshot", "snapshot": GameManager.build_world_snapshot(true)})
+					connection_status_changed.emit(
+						"방 코드: %s 열림 (%s · 접속 %d명)" % [room_code, get_active_broker_label(), connected_players.size()],
+						true
+					)
+					lobby_updated.emit(connected_players)
+				elif play_mode == "client":
+					last_student_hb_wall = Time.get_unix_time_from_system()
+					_on_mqtt_subscribed()
+			elif mtype == "relay":
+				var data: Variant = msg.get("data", {})
+				if data is Dictionary:
+					_dispatch_relay_envelope(data)
+				elif data is String:
+					var d_parsed: Variant = JSON.parse_string(data)
+					if d_parsed is Dictionary:
+						_dispatch_relay_envelope(d_parsed)
+	elif state == WebSocketPeer.STATE_CLOSED:
+		if _direct_ws_open or ws_connecting:
+			_direct_ws_open = false
+			_on_mqtt_disconnected()
+
+
 func _poll_websocket(delta: float) -> void:
-	mqtt.poll(delta)
+	if _use_direct_ws:
+		_poll_direct_ws()
+	else:
+		mqtt.poll(delta)
 
 	if ws_connecting or (play_mode == "client" and ws_connected and not client_joined):
 		if play_mode == "client" and ws_connected and not client_joined:
@@ -300,10 +388,16 @@ func _poll_websocket(delta: float) -> void:
 				register_retry_timer = 0.0
 				_send_register_student()
 		connect_timeout += delta
-		if connect_timeout >= 8.0:
+		# 전용 서버(Render Free)는 첫 기동 시 절전 해제로 최대 45초 소요 가능
+		var max_timeout := 45.0 if (_use_direct_ws and ws_connecting) else 8.0
+		if connect_timeout >= max_timeout:
 			connect_timeout = 0.0
 			if play_mode == "client" and ws_connected and not client_joined:
-				mqtt.close()
+				if _use_direct_ws:
+					_direct_ws.close()
+					_direct_ws_open = false
+				else:
+					mqtt.close()
 				ws_connected = false
 				ws_connecting = false
 				is_multiplayer_active = false
@@ -313,14 +407,19 @@ func _poll_websocket(delta: float) -> void:
 					false
 				)
 			elif ws_connecting:
-				if not _try_next_fallback_broker():
+				if _use_direct_ws or not _try_next_fallback_broker():
 					ws_connecting = false
-					is_multiplayer_active = false
-					play_mode = "solo_ai"
-					connection_status_changed.emit(
-						"중계 서버 응답 시간 초과! 인터넷 연결 또는 학교 방화벽을 확인하세요.",
-						false
-					)
+					if play_mode == "client" and client_joined:
+						_client_needs_resync = true
+						reconnect_timer = 0.0
+						connection_status_changed.emit("연결 끊김 — 방 [%s] 재연결 대기 중..." % room_code, false)
+					else:
+						is_multiplayer_active = false
+						play_mode = "solo_ai"
+						connection_status_changed.emit(
+							"중계 서버 응답 시간 초과! 인터넷 연결 또는 서버 상태를 확인하세요.",
+							false
+						)
 			return
 
 	# 연결이 끊긴 뒤 자동 재연결 (호스트 또는 이미 입장 완료된 학생)
@@ -331,8 +430,8 @@ func _poll_websocket(delta: float) -> void:
 				reconnect_timer = 0.0
 				ws_connecting = true
 				connect_timeout = 0.0
-				var target_url := FALLBACK_BROKERS[mini(broker_try_idx, FALLBACK_BROKERS.size() - 1)] if ws_url == DEFAULT_RELAY_URL else ws_url
-				mqtt.connect_broker(target_url)
+				var target_url := ws_url if _use_direct_ws else (FALLBACK_BROKERS[mini(broker_try_idx, FALLBACK_BROKERS.size() - 1)] if ws_url == DEFAULT_RELAY_URL else ws_url)
+				_connect_transport(target_url)
 
 	if ws_connected and play_mode == "host":
 		host_keepalive_timer += delta
@@ -408,7 +507,7 @@ func _on_mqtt_disconnected() -> void:
 			_client_needs_resync = true
 		connection_status_changed.emit("연결 끊김 — 자동 재연결 시도 중...", false)
 	elif ws_connecting:
-		if not _try_next_fallback_broker():
+		if _use_direct_ws or not _try_next_fallback_broker():
 			ws_connecting = false
 			if play_mode == "client" and client_joined:
 				# 이미 입장한 수업 방이면 solo_ai로 이탈하지 않고 계속 재연결 유지
@@ -493,33 +592,38 @@ func _get_or_create_student_uid() -> String:
 
 func _relay_to_all(payload: Dictionary) -> void:
 	if play_mode == "host" and ws_connected:
-		mqtt.publish(
-			"%s/%s/to_clients" % [TOPIC_PREFIX, room_code],
-			JSON.stringify({"from": 1, "target": "all", "payload": payload})
-		)
+		var env := {"from": 1, "target": "all", "payload": payload}
+		if _use_direct_ws:
+			_direct_ws.send_text(JSON.stringify({"type": "to_clients", "data": env}))
+		else:
+			mqtt.publish("%s/%s/to_clients" % [TOPIC_PREFIX, room_code], JSON.stringify(env))
 
 
 func _relay_to_peer(peer_id: int, payload: Dictionary) -> void:
 	if play_mode == "host" and ws_connected:
-		mqtt.publish(
-			"%s/%s/to_clients" % [TOPIC_PREFIX, room_code],
-			JSON.stringify({"from": 1, "target": peer_id, "payload": payload})
-		)
+		var env := {"from": 1, "target": peer_id, "payload": payload}
+		if _use_direct_ws:
+			_direct_ws.send_text(JSON.stringify({"type": "to_clients", "data": env}))
+		else:
+			mqtt.publish("%s/%s/to_clients" % [TOPIC_PREFIX, room_code], JSON.stringify(env))
 
 
 func _relay_to_host(payload: Dictionary) -> void:
 	if play_mode == "client" and ws_connected:
-		mqtt.publish(
-			"%s/%s/to_host" % [TOPIC_PREFIX, room_code],
-			JSON.stringify({"from": local_peer_id, "uid": local_uid, "payload": payload})
-		)
+		var env := {"from": local_peer_id, "uid": local_uid, "payload": payload}
+		if _use_direct_ws:
+			_direct_ws.send_text(JSON.stringify({"type": "to_host", "data": env}))
+		else:
+			mqtt.publish("%s/%s/to_host" % [TOPIC_PREFIX, room_code], JSON.stringify(env))
 
 
 func _on_mqtt_message(_topic: String, msg_str: String) -> void:
 	var parsed: Variant = JSON.parse_string(msg_str)
-	if not (parsed is Dictionary):
-		return
-	var msg: Dictionary = parsed
+	if parsed is Dictionary:
+		_dispatch_relay_envelope(parsed)
+
+
+func _dispatch_relay_envelope(msg: Dictionary) -> void:
 	var from_pid := int(msg.get("from", 0))
 	var from_uid := str(msg.get("uid", ""))
 	var target: Variant = msg.get("target", "all")
@@ -643,21 +747,28 @@ func _handle_relay_payload(from_pid: int, from_uid: String, p: Dictionary) -> vo
 
 			"request_action":
 				var s_uid := str(p.get("uid", from_uid))
-				var nation_id := 0
+				var nation_id := -1
 				if connected_players.has(s_uid):
-					nation_id = int(connected_players[s_uid].get("nation_id", 0))
+					nation_id = int(connected_players[s_uid].get("nation_id", -1))
 					connected_players[s_uid]["last_seen"] = Time.get_unix_time_from_system()
-				elif host_assignments.has(s_uid):
+				if nation_id < 0 and host_assignments.has(s_uid):
 					nation_id = int(host_assignments[s_uid])
+				if nation_id < 0:
+					nation_id = 0
 				var action_type := str(p.get("action_type", ""))
 				var action_payload: Dictionary = p.get("data", {}) if p.get("data", {}) is Dictionary else {}
 				var res := GameManager.handle_network_action(nation_id, action_type, action_payload)
 				if not res.is_empty():
-					_relay_to_peer(from_pid, {
+					var ok_val := bool(res.get("ok", true))
+					var fb_payload: Dictionary = {
 						"cmd": "action_feedback",
-						"ok": bool(res.get("ok", true)),
+						"ok": ok_val,
 						"reason": str(res.get("reason", ""))
-					})
+					}
+					if ok_val:
+						# 스로틀 대기 없이 요청한 학생에게 즉시 최신 상태 스냅샷 회신
+						fb_payload["snapshot"] = GameManager.build_world_snapshot(false)
+					_relay_to_peer(from_pid, fb_payload)
 
 	elif play_mode == "client":
 		match cmd:
@@ -714,6 +825,9 @@ func _handle_relay_payload(from_pid: int, from_uid: String, p: Dictionary) -> vo
 					state_snapshot_received.emit(snap)
 
 			"action_feedback":
+				var fb_snap: Variant = p.get("snapshot", null)
+				if fb_snap is Dictionary and not (fb_snap as Dictionary).is_empty():
+					state_snapshot_received.emit(fb_snap)
 				action_feedback_received.emit(bool(p.get("ok", true)), str(p.get("reason", "")))
 
 			"world_event":

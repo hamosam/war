@@ -6,6 +6,7 @@ extends Control
 ## - 넉넉한 여백, 2줄 요약 카드, 깔끔한 픽셀 화살표 연결선, 경로 의존성 잠금 표시
 
 var sound_fx: SoundFX = null
+var _window_panel: PanelContainer
 var pp_status_label: Label
 var path_lock_warning_label: Label
 var detail_label: Label
@@ -56,11 +57,34 @@ func _ready() -> void:
 	visible = false
 	z_index = 50
 	_build_modal_ui()
+	get_viewport().size_changed.connect(_apply_responsive_size)
+	NetworkManager.action_feedback_received.connect(_on_network_feedback)
 
 
 func open_modal() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_apply_responsive_size()
 	visible = true
+	refresh_tree_state()
+
+
+func _apply_responsive_size() -> void:
+	if _window_panel == null:
+		return
+	var vp := get_viewport_rect().size
+	if vp.x <= 0.0 or vp.y <= 0.0:
+		return
+	var target_w := minf(1080.0, maxf(340.0, vp.x - 24.0))
+	var target_h := minf(660.0, maxf(360.0, vp.y - 24.0))
+	_window_panel.custom_minimum_size = Vector2(target_w, target_h)
+
+
+func _on_network_feedback(ok: bool, msg: String) -> void:
+	if not visible or detail_label == null or msg == "":
+		return
+	detail_label.text = ("✅ " if ok else "⚠️ ") + msg
+	if ok and msg.contains("해금") and sound_fx:
+		sound_fx.play_skill_unlock()
 	refresh_tree_state()
 
 
@@ -81,23 +105,23 @@ func _build_modal_ui() -> void:
 	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	add_child(center)
 
-	var window_panel := PanelContainer.new()
-	window_panel.custom_minimum_size = Vector2(1080, 660)
+	_window_panel = PanelContainer.new()
+	_window_panel.custom_minimum_size = Vector2(1080, 660)
 	var style := StyleBoxFlat.new()
 	style.bg_color = Color("#F5E9D0")
 	style.border_color = Color("#6B4423")
 	style.set_border_width_all(5)
 	style.set_corner_radius_all(8)
-	style.content_margin_left = 26
-	style.content_margin_right = 26
-	style.content_margin_top = 20
-	style.content_margin_bottom = 20
-	window_panel.add_theme_stylebox_override("panel", style)
-	center.add_child(window_panel)
+	style.content_margin_left = 20
+	style.content_margin_right = 20
+	style.content_margin_top = 16
+	style.content_margin_bottom = 16
+	_window_panel.add_theme_stylebox_override("panel", style)
+	center.add_child(_window_panel)
 
 	var root_vbox := VBoxContainer.new()
-	root_vbox.add_theme_constant_override("separation", 14)
-	window_panel.add_child(root_vbox)
+	root_vbox.add_theme_constant_override("separation", 12)
+	_window_panel.add_child(root_vbox)
 
 	# 1. 상단 헤더
 	var header_hbox := HBoxContainer.new()
@@ -157,12 +181,17 @@ func _build_modal_ui() -> void:
 	board_panel.add_theme_stylebox_override("panel", board_style)
 	root_vbox.add_child(board_panel)
 
+	var tree_scroll := ScrollContainer.new()
+	tree_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	tree_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	tree_scroll.follow_focus = true
+	board_panel.add_child(tree_scroll)
+
 	tree_canvas = Control.new()
-	tree_canvas.custom_minimum_size = Vector2(1010, 390)
-	tree_canvas.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	tree_canvas.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	tree_canvas.custom_minimum_size = Vector2(1010, 396)
+	tree_canvas.mouse_filter = Control.MOUSE_FILTER_PASS
 	tree_canvas.draw.connect(_on_draw_pixel_connections)
-	board_panel.add_child(tree_canvas)
+	tree_scroll.add_child(tree_canvas)
 
 	_rebuild_tab_nodes()
 
@@ -295,9 +324,14 @@ func refresh_tree_state() -> void:
 		b_style.border_color = border_col
 		b_style.set_border_width_all(3)
 		b_style.set_corner_radius_all(6)
+		var b_style_pressed := b_style.duplicate() as StyleBoxFlat
+		b_style_pressed.bg_color = bg_col.darkened(0.12)
 		btn.add_theme_stylebox_override("normal", b_style)
 		btn.add_theme_stylebox_override("hover", b_style)
+		btn.add_theme_stylebox_override("pressed", b_style_pressed)
 		btn.add_theme_color_override("font_color", font_col)
+		btn.add_theme_color_override("font_hover_color", font_col)
+		btn.add_theme_color_override("font_pressed_color", font_col)
 		btn.add_theme_font_size_override("font_size", 13)
 
 	if tree_canvas:
@@ -356,9 +390,17 @@ func _on_node_hovered(skill_id: String) -> void:
 
 
 func _on_node_clicked(skill_id: String) -> void:
+	if not GameManager.skill_catalog.has(skill_id):
+		return
+	var node: SkillNodeData = GameManager.skill_catalog[skill_id]
+	var local_check := GameManager.get_local_nation().can_unlock_skill(node)
+	if not local_check["ok"]:
+		detail_label.text = "⚠️ 해금 불가 (%s): %s" % [node.title, str(local_check["reason"])]
+		return
+
 	if NetworkManager.is_multiplayer_active and not NetworkManager.is_host:
 		NetworkManager.request_action_on_host("unlock_skill", {"skill_id": skill_id})
-		detail_label.text = "📡 교사 호스트에 정책 해금을 요청했습니다!"
+		detail_label.text = "📡 교사 호스트에 [%s] 해금을 요청했습니다..." % node.title
 		return
 
 	var res := GameManager.try_unlock_skill(GameManager.local_player_nation_id, skill_id)
