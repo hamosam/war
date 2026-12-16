@@ -1,6 +1,6 @@
 {
   "name": "ashen-crown-relay",
-  "version": "1.0.0",
+  "version": "1.2.0",
   "description": "Lightweight WebSocket relay server for The Ashen Crown classroom multiplayer",
   "private": true,
   "main": "server.js",

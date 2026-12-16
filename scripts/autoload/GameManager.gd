@@ -6,7 +6,7 @@ extends Node
 ## - 적극적 평화 액션 4종 & 역설적 전쟁 메커니즘 3종
 ## - 21년 종료 또는 대륙 평화 연합 달성 시 <전쟁의 영수증> vs <평화의 영수증> 엔딩 분기
 
-const APP_VERSION: String = "v1.1.0" ## 업데이트 시 여기 버전만 바꾸면 로비/게임 하단에 자동 반영
+const APP_VERSION: String = "v1.2.0" ## 업데이트 시 여기 버전만 바꾸면 로비/게임 하단에 자동 반영
 
 signal year_changed(new_year: int, era_phase: int, era_title: String)
 signal resource_tick_processed(tick_index: int)
