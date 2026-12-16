@@ -62,6 +62,8 @@ wss.on("connection", (ws) => {
       const room = getOrCreateRoom(code);
       ws._room = code;
       ws._role = role;
+      ws._uid = String(msg.uid || "");
+      ws._peerId = Number(msg.peer_id || 0);
 
       if (role === "host") {
         room.host = ws;
@@ -79,9 +81,28 @@ wss.on("connection", (ws) => {
 
     if (msg.type === "to_clients" && ws._role === "host") {
       const out = JSON.stringify({ type: "relay", data: msg.data });
-      for (const client of room.clients) {
-        if (client.readyState === WebSocket.OPEN) {
-          client.send(out);
+      const targetPeer = Number(msg.target_peer || 0);
+      if (targetPeer > 0) {
+        let delivered = false;
+        for (const client of room.clients) {
+          if (client.readyState === WebSocket.OPEN && client._peerId === targetPeer) {
+            client.send(out);
+            delivered = true;
+            break;
+          }
+        }
+        if (!delivered) {
+          for (const client of room.clients) {
+            if (client.readyState === WebSocket.OPEN) {
+              client.send(out);
+            }
+          }
+        }
+      } else {
+        for (const client of room.clients) {
+          if (client.readyState === WebSocket.OPEN) {
+            client.send(out);
+          }
         }
       }
     } else if (msg.type === "to_host" && ws._role === "client") {

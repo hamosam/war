@@ -654,6 +654,7 @@ func _draw() -> void:
 
 	var font := _map_font
 	var border_midpoints: Dictionary = GameManager.map_data.get("border_midpoints", {})
+	var view_rect := _get_visible_world_rect(180.0)
 
 	# 1. 국경 공동 프로젝트(꽃길, 기차역, 평화의 다리, 국제 학교, 친환경 발전소) & 상시 기차/무역선 렌더링
 	for nid: int in GameManager.nations.keys():
@@ -727,6 +728,8 @@ func _draw() -> void:
 			var nb: Dictionary = _naval_bases_by_nation[nid]
 			var shore: Vector2 = nb["shore"]
 			var water: Vector2 = nb["water"]
+			if not view_rect.has_point(shore):
+				continue
 			var tint := Color(0.55, 0.52, 0.50, 1.0) if nation.is_devastated_ruin else Color.WHITE
 
 			# 부두 (해군력 1 이상 시 콘크리트 부두로 업그레이드)
@@ -771,6 +774,8 @@ func _draw() -> void:
 			if nation.is_collapsed:
 				continue
 			var base_pos: Vector2 = _air_bases_by_nation[nid]
+			if not view_rect.has_point(base_pos):
+				continue
 			var tint := Color(0.55, 0.52, 0.50, 1.0) if nation.is_devastated_ruin else Color.WHITE
 
 			# 공군력 0: 깔끔한 활주로 패드 + 관제탑
@@ -803,6 +808,8 @@ func _draw() -> void:
 	for nid: int in GameManager.nations.keys():
 		var nation: NationData = GameManager.nations[nid]
 		var cap := nation.capital_position
+		if not view_rect.has_point(cap):
+			continue
 		var is_local := (nid == GameManager.local_player_nation_id)
 		var is_selected := (nid == selected_target_nation_id)
 
@@ -950,6 +957,17 @@ func _draw() -> void:
 			var ang := (TAU / 12.0) * float(ray)
 			var spark := fpos + Vector2(cos(ang), sin(ang)) * radius
 			draw_rect(Rect2(spark - Vector2(2.5, 2.5), Vector2(5, 5)), col, true)
+
+
+func _get_visible_world_rect(margin: float = 160.0) -> Rect2:
+	var vp := get_viewport()
+	if vp == null:
+		return Rect2(-10000, -10000, 20000, 20000)
+	var inv := get_canvas_transform().affine_inverse()
+	var vr := vp.get_visible_rect()
+	var tl := inv * vr.position
+	var br := inv * (vr.position + vr.size)
+	return Rect2(tl, br - tl).abs().grow(margin)
 
 
 func _draw_tex_proportional(tex: Texture2D, center: Vector2, scale_factor: float, flip_x: bool = false, tint: Color = Color.WHITE) -> void:

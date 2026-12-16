@@ -232,9 +232,13 @@ func _build_ui() -> void:
 	status_row.add_theme_constant_override("separation", 12)
 	b_vbox.add_child(status_row)
 
-	var left_pad := Control.new()
-	left_pad.custom_minimum_size = Vector2(100, 0)
-	status_row.add_child(left_pad)
+	var version_lbl := Label.new()
+	version_lbl.text = GameManager.APP_VERSION
+	version_lbl.custom_minimum_size = Vector2(100, 0)
+	version_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
+	version_lbl.add_theme_color_override("font_color", Color("#94A3B8"))
+	version_lbl.add_theme_font_size_override("font_size", 12)
+	status_row.add_child(version_lbl)
 
 	status_label = Label.new()
 	status_label.text = "연결 상태: 대기 중 (원하는 모드를 선택하세요)"

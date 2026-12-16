@@ -562,6 +562,20 @@ func _setup_ui_layer() -> void:
 	)
 	root_ui.add_child(lobby_modal)
 	lobby_modal.visibility_changed.connect(_sync_intro_early_bgm)
+
+	var game_ver_lbl := Label.new()
+	game_ver_lbl.text = GameManager.APP_VERSION
+	game_ver_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	game_ver_lbl.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
+	game_ver_lbl.offset_left = -90
+	game_ver_lbl.offset_right = -10
+	game_ver_lbl.offset_top = -22
+	game_ver_lbl.offset_bottom = -4
+	game_ver_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	game_ver_lbl.add_theme_color_override("font_color", Color(0.85, 0.88, 0.92, 0.65))
+	game_ver_lbl.add_theme_font_size_override("font_size", 11)
+	root_ui.add_child(game_ver_lbl)
+
 	get_viewport().size_changed.connect(_update_responsive_hud)
 	_update_responsive_hud()
 

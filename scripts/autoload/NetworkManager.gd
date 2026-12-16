@@ -43,6 +43,7 @@ var mqtt := MqttWsClient.new()
 var _direct_ws := WebSocketPeer.new()
 var _direct_ws_open: bool = false
 var _use_direct_ws: bool = false
+var _direct_ws_retries: int = 0
 var ws_url: String = DEFAULT_RELAY_URL
 var room_code: String = ""
 var ws_connected: bool = false
@@ -125,7 +126,7 @@ func _process(delta: float) -> void:
 		_snapshot_cooldown = maxf(0.0, _snapshot_cooldown - delta)
 		if _snapshot_cooldown <= 0.0 and _pending_snapshot:
 			_pending_snapshot = false
-			broadcast_world_snapshot(GameManager.build_world_snapshot())
+			broadcast_world_snapshot()
 	if is_host and _roster_sync_pending:
 		_roster_sync_timer = maxf(0.0, _roster_sync_timer - delta)
 		if _roster_sync_timer <= 0.0:
@@ -179,6 +180,7 @@ func host_classroom_game(
 	ws_connecting = true
 	client_joined = false
 	broker_try_idx = 0
+	_direct_ws_retries = 0
 	connect_timeout = 0.0
 	reconnect_timer = 0.0
 	host_keepalive_timer = 0.0
@@ -230,6 +232,7 @@ func join_classroom_game(
 	ws_connecting = true
 	client_joined = false
 	broker_try_idx = 0
+	_direct_ws_retries = 0
 	connect_timeout = 0.0
 	reconnect_timer = 0.0
 	register_retry_timer = 0.0
@@ -335,7 +338,8 @@ func _poll_direct_ws() -> void:
 				"type": "join",
 				"room": room_code,
 				"role": play_mode,
-				"uid": local_uid
+				"uid": local_uid,
+				"peer_id": local_peer_id
 			}))
 		while _direct_ws.get_available_packet_count() > 0:
 			var raw_str := _direct_ws.get_packet().get_string_from_utf8()
@@ -347,6 +351,7 @@ func _poll_direct_ws() -> void:
 			if mtype == "joined":
 				ws_connected = true
 				ws_connecting = false
+				_direct_ws_retries = 0
 				connect_timeout = 0.0
 				if play_mode == "host":
 					room_code_ready.emit(room_code)
@@ -422,9 +427,9 @@ func _poll_websocket(delta: float) -> void:
 						)
 			return
 
-	# 연결이 끊긴 뒤 자동 재연결 (호스트 또는 이미 입장 완료된 학생)
+	# 연결이 끊긴 뒤 자동 재연결 (호스트, 이미 입장한 학생, 또는 전용 서버 깨우는 중)
 	if not ws_connected and not ws_connecting and room_code != "" and is_multiplayer_active:
-		if play_mode == "host" or client_joined:
+		if play_mode == "host" or client_joined or (_use_direct_ws and _direct_ws_retries > 0):
 			reconnect_timer += delta
 			if reconnect_timer >= 2.0:
 				reconnect_timer = 0.0
@@ -507,7 +512,12 @@ func _on_mqtt_disconnected() -> void:
 			_client_needs_resync = true
 		connection_status_changed.emit("연결 끊김 — 자동 재연결 시도 중...", false)
 	elif ws_connecting:
-		if _use_direct_ws or not _try_next_fallback_broker():
+		if _use_direct_ws and _direct_ws_retries < 6:
+			_direct_ws_retries += 1
+			ws_connecting = false
+			reconnect_timer = 0.0
+			connection_status_changed.emit("전용 서버 깨우는 중... (재시도 %d/6)" % _direct_ws_retries, false)
+		elif _use_direct_ws or not _try_next_fallback_broker():
 			ws_connecting = false
 			if play_mode == "client" and client_joined:
 				# 이미 입장한 수업 방이면 solo_ai로 이탈하지 않고 계속 재연결 유지
@@ -603,7 +613,7 @@ func _relay_to_peer(peer_id: int, payload: Dictionary) -> void:
 	if play_mode == "host" and ws_connected:
 		var env := {"from": 1, "target": peer_id, "payload": payload}
 		if _use_direct_ws:
-			_direct_ws.send_text(JSON.stringify({"type": "to_clients", "data": env}))
+			_direct_ws.send_text(JSON.stringify({"type": "to_clients", "target_peer": peer_id, "data": env}))
 		else:
 			mqtt.publish("%s/%s/to_clients" % [TOPIC_PREFIX, room_code], JSON.stringify(env))
 
@@ -766,8 +776,8 @@ func _handle_relay_payload(from_pid: int, from_uid: String, p: Dictionary) -> vo
 						"reason": str(res.get("reason", ""))
 					}
 					if ok_val:
-						# 스로틀 대기 없이 요청한 학생에게 즉시 최신 상태 스냅샷 회신
-						fb_payload["snapshot"] = GameManager.build_world_snapshot(false)
+						# 스로틀 대기 없이 요청한 학생에게 본인 국가 최신 전체 상태를 즉시 회신 (전역 Delta 캐시 보호)
+						fb_payload["snapshot"] = GameManager.build_nation_snapshot_for_feedback(nation_id)
 					_relay_to_peer(from_pid, fb_payload)
 
 	elif play_mode == "client":
@@ -888,18 +898,19 @@ func broadcast_start_simulation(nation_count: int, map_seed: int, ai_fill_empty:
 	lobby_updated.emit(connected_players)
 
 
-## 호스트가 게임 상태 스냅샷을 전 클라이언트에 동기화 (과도한 연속 호출은 0.35초 스로틀로 병합)
-func broadcast_world_snapshot(snapshot: Dictionary) -> void:
+## 호스트가 게임 상태 스냅샷을 전 클라이언트에 동기화 (실제 송신 시점에만 Delta 캐시 커밋!)
+func broadcast_world_snapshot(_ignored_snapshot: Dictionary = {}) -> void:
 	if not is_multiplayer_active or not is_host or not ws_connected:
 		return
 	if _snapshot_cooldown > 0.0:
 		_pending_snapshot = true
 		return
-	_snapshot_cooldown = 0.9
+	_snapshot_cooldown = 0.45
 	_pending_snapshot = false
+	var fresh_snap := GameManager.build_world_snapshot(false, true)
 	_relay_to_all({
 		"cmd": "world_snapshot",
-		"snapshot": snapshot
+		"snapshot": fresh_snap
 	})
 
 

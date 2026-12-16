@@ -6,6 +6,8 @@ extends Node
 ## - 적극적 평화 액션 4종 & 역설적 전쟁 메커니즘 3종
 ## - 21년 종료 또는 대륙 평화 연합 달성 시 <전쟁의 영수증> vs <평화의 영수증> 엔딩 분기
 
+const APP_VERSION: String = "v1.1.0" ## 업데이트 시 여기 버전만 바꾸면 로비/게임 하단에 자동 반영
+
 signal year_changed(new_year: int, era_phase: int, era_title: String)
 signal resource_tick_processed(tick_index: int)
 signal time_updated(current_year: int, year_progress: float, total_remaining_sec: float)
@@ -104,7 +106,7 @@ func start_new_simulation(p_nation_count: int = 12, p_seed: int = 20261124, p_ai
 
 	year_changed.emit(current_year, current_era, get_era_title(current_era))
 	if NetworkManager.is_multiplayer_active and NetworkManager.is_host:
-		NetworkManager.broadcast_world_snapshot(build_world_snapshot())
+		NetworkManager.broadcast_world_snapshot()
 	narration_requested.emit(
 		"왕실 조언자",
 		"제1년 번영기가 밝았습니다. %d개 나라가 대륙에 자리 잡았습니다. 협력과 군비 중 어떤 길을 택하시겠습니까?" % participant_count,
@@ -115,17 +117,10 @@ func start_new_simulation(p_nation_count: int = 12, p_seed: int = 20261124, p_ai
 func _process(delta: float) -> void:
 	if not is_match_running or is_teacher_paused:
 		return
-	# 멀티플레이어 클라이언트(학생)는 호스트의 상태 스냅샷을 수신하여 동기화됨
-	if NetworkManager.is_multiplayer_active and not NetworkManager.is_host:
-		return
 
 	var scaled_delta := delta * speed_multiplier
-	elapsed_game_seconds += scaled_delta
-	_year_accum_seconds += scaled_delta
-	_tick_accum_seconds += scaled_delta
-	_ai_accum_seconds += scaled_delta
 
-	# 국가별 강제 휴전 타이머 & 정치 선동(평화 외교 잠금) & 해군 봉쇄 타이머 차감
+	# 국가별 강제 휴전 · 선동 잠금 · 봉쇄 · 공격 쿨타임은 클라이언트 UI에서도 1초 멈춤 없이 부드럽게 차감
 	for nid: int in nations.keys():
 		var n: NationData = nations[nid]
 		if n.is_collapsed:
@@ -149,6 +144,15 @@ func _process(delta: float) -> void:
 					n.exploit_cooldowns.erase(t_key)
 				else:
 					n.exploit_cooldowns[t_key] = rem
+
+	# 멀티플레이어 클라이언트(학생)는 호스트의 상태 스냅샷을 수신하여 경제/AI/연도 동기화
+	if NetworkManager.is_multiplayer_active and not NetworkManager.is_host:
+		return
+
+	elapsed_game_seconds += scaled_delta
+	_year_accum_seconds += scaled_delta
+	_tick_accum_seconds += scaled_delta
+	_ai_accum_seconds += scaled_delta
 
 	# 5초마다 골드·인구 틱(Tick) 자동 수급
 	while _tick_accum_seconds >= RESOURCE_TICK_INTERVAL:
@@ -187,7 +191,7 @@ func set_teacher_pause(paused: bool) -> void:
 			get_local_nation().archetype
 		)
 	if NetworkManager.is_multiplayer_active and NetworkManager.is_host:
-		NetworkManager.broadcast_world_snapshot(build_world_snapshot())
+		NetworkManager.broadcast_world_snapshot()
 
 
 func toggle_teacher_pause() -> void:
@@ -198,7 +202,7 @@ func set_time_scale(new_scale: float) -> void:
 	speed_multiplier = clampf(new_scale, 0.5, 10.0)
 	teacher_control_changed.emit(is_teacher_paused, speed_multiplier)
 	if NetworkManager.is_multiplayer_active and NetworkManager.is_host:
-		NetworkManager.broadcast_world_snapshot(build_world_snapshot())
+		NetworkManager.broadcast_world_snapshot()
 
 
 # =============================================================================
@@ -222,7 +226,9 @@ func _process_global_resource_tick() -> void:
 
 	resource_tick_processed.emit(total_ticks_elapsed)
 	if NetworkManager.is_multiplayer_active and NetworkManager.is_host:
-		NetworkManager.broadcast_world_snapshot(build_world_snapshot())
+		if total_ticks_elapsed % 5 == 0:
+			_last_sent_nation_states.clear()
+		NetworkManager.broadcast_world_snapshot()
 
 
 func _advance_one_year() -> void:
@@ -247,7 +253,7 @@ func _advance_one_year() -> void:
 
 	year_changed.emit(current_year, current_era, get_era_title(current_era))
 	if NetworkManager.is_multiplayer_active and NetworkManager.is_host:
-		NetworkManager.broadcast_world_snapshot(build_world_snapshot())
+		NetworkManager.broadcast_world_snapshot()
 
 
 func _compute_era_for_year(yr: int) -> EraPhase:
@@ -1721,7 +1727,7 @@ func handle_network_action(actor_nation_id: int, action_type: String, payload: D
 			res = action_underground_resistance(actor_nation_id)
 
 	if bool(res.get("ok", false)):
-		NetworkManager.broadcast_world_snapshot(build_world_snapshot())
+		NetworkManager.broadcast_world_snapshot()
 	return res
 
 
@@ -1773,47 +1779,74 @@ func _decode_owner_grid_rle(rle: Array) -> Array:
 	return grid
 
 
-func build_world_snapshot(force_full_territory: bool = false) -> Dictionary:
+func _build_nation_state_dict(n: NationData) -> Dictionary:
+	return {
+		"pop": n.population,
+		"gold": n.gold,
+		"hap": snappedf(n.real_happiness, 0.1),
+		"pp": n.policy_points,
+		"army": n.army_power,
+		"navy": n.navy_power,
+		"air": n.air_force_power,
+		"ruin": n.is_devastated_ruin,
+		"col": n.is_collapsed,
+		"col_reason": n.collapse_reason,
+		"war": n.at_war_with.duplicate(),
+		"skills": n.unlocked_skills.duplicate(),
+		"occ_cnt": n.occupied_cells_count,
+		"occ_by": n.occupied_by_nation_id,
+		"blocks": n.city_blocks_owner.duplicate(),
+		"blockade": snappedf(n.naval_blockade_timer, 0.1),
+		"truce": snappedf(n.forced_truce_timer, 0.1),
+		"plock": snappedf(n.peace_diplomacy_lock_timer, 0.1),
+		"atk_cd": snappedf(n.attack_cooldown_timer, 0.1),
+		"agit_cd": snappedf(n.agitation_cooldown_timer, 0.1),
+		"revenge": n.revenge_buff_targets.duplicate(),
+		"distrust": n.distrust_targets.duplicate(),
+		"pacts": n.non_aggression_pacts.duplicate(),
+		"projs": n.joint_projects_by_neighbor.duplicate(true),
+		"fake_hap": n.fake_happiness_active,
+		"t3_lock": n.peace_welfare_tier3_locked,
+		"protest": n.is_anti_war_protesting,
+		"rep_in": n.war_reparations_income,
+		"rep_debt": n.war_reparations_debt,
+		"garrison": n.occupation_garrison_level,
+		"res_unrest": n.resistance_unrest,
+		"ind_prog": n.independence_progress,
+		"res_cd": snappedf(n.resistance_cooldown_timer, 0.1)
+	}
+
+
+## 액션 요청 학생에게 즉시 회신하는 단일 국가 전체 스냅샷 (전역 Delta 캐시를 건드리지 않음)
+func build_nation_snapshot_for_feedback(target_nation_id: int) -> Dictionary:
 	var n_states: Dictionary = {}
-	var init_cache := force_full_territory and _last_sent_nation_states.is_empty()
+	if nations.has(target_nation_id):
+		n_states[str(target_nation_id)] = _build_nation_state_dict(nations[target_nation_id])
+	return {
+		"year": current_year,
+		"era": current_era,
+		"elapsed": snappedf(elapsed_game_seconds, 0.1),
+		"yr_acc": snappedf(_year_accum_seconds, 0.1),
+		"ticks": total_ticks_elapsed,
+		"paused": is_teacher_paused,
+		"speed": speed_multiplier,
+		"battles": total_battles_count,
+		"peace_cnt": total_peace_actions_count,
+		"peace_union": peace_union_achieved,
+		"pollution": global_pollution_halved,
+		"climate": climate_refugee_crisis_active,
+		"terr_rev": _territory_revision,
+		"nations": n_states
+	}
+
+
+func build_world_snapshot(force_full_territory: bool = false, commit_cache: bool = false) -> Dictionary:
+	var n_states: Dictionary = {}
+	var init_cache := force_full_territory and commit_cache and _last_sent_nation_states.is_empty()
 	for nid: int in nations.keys():
 		var n: NationData = nations[nid]
 		var nid_str := str(nid)
-		var full_d := {
-			"pop": n.population,
-			"gold": n.gold,
-			"hap": snappedf(n.real_happiness, 0.1),
-			"pp": n.policy_points,
-			"army": n.army_power,
-			"navy": n.navy_power,
-			"air": n.air_force_power,
-			"ruin": n.is_devastated_ruin,
-			"col": n.is_collapsed,
-			"col_reason": n.collapse_reason,
-			"war": n.at_war_with.duplicate(),
-			"skills": n.unlocked_skills.duplicate(),
-			"occ_cnt": n.occupied_cells_count,
-			"occ_by": n.occupied_by_nation_id,
-			"blocks": n.city_blocks_owner.duplicate(),
-			"blockade": snappedf(n.naval_blockade_timer, 0.1),
-			"truce": snappedf(n.forced_truce_timer, 0.1),
-			"plock": snappedf(n.peace_diplomacy_lock_timer, 0.1),
-			"atk_cd": snappedf(n.attack_cooldown_timer, 0.1),
-			"agit_cd": snappedf(n.agitation_cooldown_timer, 0.1),
-			"revenge": n.revenge_buff_targets.duplicate(),
-			"distrust": n.distrust_targets.duplicate(),
-			"pacts": n.non_aggression_pacts.duplicate(),
-			"projs": n.joint_projects_by_neighbor.duplicate(true),
-			"fake_hap": n.fake_happiness_active,
-			"t3_lock": n.peace_welfare_tier3_locked,
-			"protest": n.is_anti_war_protesting,
-			"rep_in": n.war_reparations_income,
-			"rep_debt": n.war_reparations_debt,
-			"garrison": n.occupation_garrison_level,
-			"res_unrest": n.resistance_unrest,
-			"ind_prog": n.independence_progress,
-			"res_cd": snappedf(n.resistance_cooldown_timer, 0.1)
-		}
+		var full_d := _build_nation_state_dict(n)
 		if force_full_territory:
 			n_states[nid_str] = full_d
 			if init_cache:
@@ -1822,7 +1855,8 @@ func build_world_snapshot(force_full_territory: bool = false) -> Dictionary:
 			var prev_d: Dictionary = _last_sent_nation_states.get(nid_str, {})
 			if prev_d.is_empty():
 				n_states[nid_str] = full_d
-				_last_sent_nation_states[nid_str] = full_d.duplicate(true)
+				if commit_cache:
+					_last_sent_nation_states[nid_str] = full_d.duplicate(true)
 			else:
 				var delta_d: Dictionary = {}
 				for k: Variant in full_d.keys():
@@ -1830,7 +1864,8 @@ func build_world_snapshot(force_full_territory: bool = false) -> Dictionary:
 						delta_d[k] = full_d[k]
 				if not delta_d.is_empty():
 					n_states[nid_str] = delta_d
-					_last_sent_nation_states[nid_str] = full_d.duplicate(true)
+					if commit_cache:
+						_last_sent_nation_states[nid_str] = full_d.duplicate(true)
 	var snap := {
 		"year": current_year,
 		"era": current_era,
@@ -1850,7 +1885,8 @@ func build_world_snapshot(force_full_territory: bool = false) -> Dictionary:
 	# 영토 셀이 실제로 바뀐 경우(또는 신규 입장자 전체 동기화)에만 RLE 그리드 전송
 	if force_full_territory or _territory_revision != _last_broadcast_terr_rev:
 		snap["owner_rle"] = _encode_owner_grid_rle(map_data.get("owner_grid", []))
-		_last_broadcast_terr_rev = _territory_revision
+		if commit_cache:
+			_last_broadcast_terr_rev = _territory_revision
 	return snap
 
 
